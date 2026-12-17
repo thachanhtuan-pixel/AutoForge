@@ -1,0 +1,335 @@
+# MEGA PROMPT: Build "AutoForge" — Complete 2D Top-Down Car Factory Automation Web Game
+
+Act as a Senior HTML5 Canvas Game Engine Architect and UI/UX Engineer. Build **AutoForge**, a complete, production-ready 2D Top-Down Factory Automation & Car Manufacturing Tycoon web game using **HTML5 Canvas 2D + Pure Vanilla JavaScript (ES6+)** and modern CSS, designed for desktop web browsers and full **CrazyGames SDK v3** compliance.
+
+> **DELIVERABLE REQUIREMENT:** Provide complete, runnable, bug-free source code with zero placeholder comments (`// TODO`, `// implement later`). Every machine, recipe, sprite, sound effect, localization string, conveyor rule, and UI interaction must be fully implemented.
+> *(Output format: Produce clean modular files — `index.html`, `style.css`, `js/config.js`, `js/translations.js`, `js/audio.js`, `js/sdk.js`, `js/grid.js`, `js/simulation.js`, `js/renderer.js`, `js/ui.js`, `js/main.js` — or a single self-contained `index.html` if requested by the environment.)*
+
+---
+
+## 1. VISUAL STYLE, WORLD MAP & SELLING ZONE
+
+### Art Direction (Procedural 2D Vector Canvas Art)
+- **Perspective & Aesthetic:** 2D Top-Down cartoonish, vibrant, friendly industrial art style.
+- **Thick Black Outlines:** Every machine, conveyor belt, guardrail, gear, and item MUST be rendered with crisp, **thick black outlines** (`#141414`, ~2.5–3px in world-space) so all objects stand out clearly against the grid background.
+- **Distinct Visual Silhouettes:** Draw recognizable procedural Canvas 2D icons/sprites for every machine (e.g., spinning drills for Miners, glowing furnace vents for Smelters, robotic welding arms for Assemblers, car chassis bays for the Final Car Factory) and every item (ore chunks, ingots, coils, bolts, pistons, windshields, tires, green circuit microchips, engine blocks, car bodies, and miniature stylized cars).
+- **Grid Background:** Subtle light industrial concrete/sage-gray tile pattern with crisp grid lines that fade gracefully when zoomed far out.
+
+### Grid Map & Selling Zone
+- **Grid Dimensions:** Strictly `101 x 101` square tiles (`x: 0..100`, `y: 0..100`). Store the grid in flat 1D arrays of length `10201` (`index = y * 101 + x`) for O(1) lookups.
+- **Selling Zone (Center Hub):**
+  - Located dead-center of the map as a `3 x 3` block centered on `[50, 50]` — occupying tiles `x ∈ [49, 51]` and `y ∈ [49, 51]`.
+  - **Visuals:** Thick bold red outer border (`#E53935` with black outline) surrounding an animated pulsing green/cyan glowing energy floor (`#00E676` / `#00E5FF`) with a subtle `$` / `SELL` icon in the center.
+  - **Behavior:** Cannot be built on or demolished. Any item (from Stage 1 through Stage 6) transported into ANY of the 9 Selling Zone tiles immediately despawns, awards its exact Sell Value to the player's money, spawns a crisp floating `+$X` text VFX + sparkle burst, and triggers a synthesized coin chime SFX.
+- **Starting Economy:** Start the player with `$500` cash, camera centered on `[50, 50]` at a comfortable zoom level showing the Selling Zone and surrounding buildable area.
+
+---
+
+## 2. DETERMINISTIC GEOMETRY, ROTATION & PLACEMENT MATH
+
+To prevent off-by-one placement errors, jumping ghost previews, or misaligned ports, strictly enforce the following mathematical model:
+
+### Coordinate & Direction Convention (Canvas Y-Down)
+- Directions are integers `0..3` rotating **clockwise**:
+  - `0 = UP (North)` → vector `(0, -1)`
+  - `1 = RIGHT (East)` → vector `(1, 0)`
+  - `2 = DOWN (South)` → vector `(0, 1)`
+  - `3 = LEFT (West)` → vector `(-1, 0)`
+- Rotating a direction vector 90° clockwise: `(dx, dy) => (-dy, dx)` (equivalent to `(dir + 1) % 4`).
+- Opposite direction: `(dir + 2) % 4`.
+
+### Geometric-Center Rotation (`R` Key)
+- Every building has base dimensions `(baseW, baseH)` at `rotation = 0`.
+- When rotated `rot ∈ {0, 1, 2, 3}` (90° clockwise per press of `R`):
+  - Active footprint dimensions:
+    ```js
+    const w = (rot % 2 === 0) ? baseW : baseH;
+    const h = (rot % 2 === 0) ? baseH : baseW;
+    ```
+  - **Center-Pivot Anchor Rule:** Given the hovered grid tile `(hoverX, hoverY)`, always compute the top-left placement origin `(originX, originY)` around the geometric center of the active bounding box:
+    ```js
+    const originX = hoverX - Math.floor(w / 2);
+    const originY = hoverY - Math.floor(h / 2);
+    ```
+    *Verification:* A `2x3` machine centered on `(50, 50)` rotates cleanly into a `3x2` machine still centered on `(50, 50)` without drifting off the cursor.
+  - **Local-to-Rotated Cell Transform:** For any local cell `(lx, ly)` where `0 <= lx < baseW` and `0 <= ly < baseH`:
+    - `rot === 0`: `(rx, ry) = (lx, ly)`
+    - `rot === 1`: `(rx, ry) = (baseH - 1 - ly, lx)`
+    - `rot === 2`: `(rx, ry) = (baseW - 1 - lx, baseH - 1 - ly)`
+    - `rot === 3`: `(rx, ry) = (ly, baseW - 1 - lx)`
+  - World tile of that cell: `(originX + rx, originY + ry)`.
+  - Every port defined in base space as `{ lx, ly, dir, type: 'in' | 'out' }` transforms using the exact same cell transform plus `worldDir = (dir + rot) % 4`.
+  - The external tile connected to a port is `(portWorldX + dx(worldDir), portWorldY + dy(worldDir))`.
+    - For an **Input port**, `worldDir` points **OUTWARD** from the machine cell toward the adjacent belt tile (the belt on that external tile must have its output direction equal to `opposite(worldDir)` — i.e., pointing INTO the machine). The ghost preview draws a **Green arrow pointing INTO the machine** along `opposite(worldDir)`.
+    - For an **Output port**, `worldDir` points **OUTWARD** toward the destination tile where crafted items are pushed. The ghost preview draws a **Red arrow pointing OUT OF the machine** along `worldDir`.
+
+### Standardized Base Port Layouts (`rotation = 0`, Default Output faces RIGHT `dir: 1`)
+Define explicit, non-overlapping perimeter ports for every footprint:
+- **`1x2` (0 In / 1 Out — Stage 1 Extractors):**
+  - Output: `{ lx: 0, ly: 0, dir: 1 }` (or `{ lx: 0, ly: 0, dir: 0 }` facing UP; keep all Stage 1 extractors consistent and clearly marked with a bold Red output arrow).
+- **`2x1` (1 In / 1 Out):**
+  - Input: `{ lx: 0, ly: 0, dir: 3 }` (Left)
+  - Output: `{ lx: 1, ly: 0, dir: 1 }` (Right)
+- **`2x2` (2 In / 1 Out):**
+  - Inputs: `{ lx: 0, ly: 0, dir: 3 }`, `{ lx: 0, ly: 1, dir: 3 }` (Left side, top & bottom)
+  - Output: `{ lx: 1, ly: 0, dir: 1 }` (Right side)
+- **`2x2` (3 In / 1 Out — Polymer Plant):**
+  - Inputs: `{ lx: 0, ly: 0, dir: 3 }` (Left-Top), `{ lx: 0, ly: 1, dir: 3 }` (Left-Bottom), `{ lx: 1, ly: 0, dir: 0 }` (Top-Right)
+  - Output: `{ lx: 1, ly: 1, dir: 1 }` (Right-Bottom)
+- **`3x2` (2 In / 1 Out):**
+  - Inputs: `{ lx: 0, ly: 0, dir: 3 }`, `{ lx: 0, ly: 1, dir: 3 }` (Left side)
+  - Output: `{ lx: 2, ly: 0, dir: 1 }` (Right side)
+- **`3x2` (3 In / 1 Out — Microchip Fab, Engine Builder):**
+  - Inputs: `{ lx: 0, ly: 0, dir: 3 }` (Left-Top), `{ lx: 0, ly: 1, dir: 3 }` (Left-Bottom), `{ lx: 1, ly: 0, dir: 0 }` (Top-Middle)
+  - Output: `{ lx: 2, ly: 1, dir: 1 }` (Right-Bottom)
+- **`3x3` (2 In / 1 Out — Chassis-Body Integrator):**
+  - Inputs: `{ lx: 0, ly: 0, dir: 3 }`, `{ lx: 0, ly: 2, dir: 3 }` (Left side)
+  - Output: `{ lx: 2, ly: 1, dir: 1 }` (Right-Center)
+- **`3x3` (3 In / 1 Out — Powertrain Integrator):**
+  - Inputs: `{ lx: 0, ly: 0, dir: 3 }`, `{ lx: 0, ly: 1, dir: 3 }`, `{ lx: 0, ly: 2, dir: 3 }` (All 3 Left tiles)
+  - Output: `{ lx: 2, ly: 1, dir: 1 }` (Right-Center)
+- **`4x4` (2 In / 1 Out — Car Assembly Plant):**
+  - Inputs: `{ lx: 0, ly: 1, dir: 3 }`, `{ lx: 0, ly: 2, dir: 3 }` (Left-Middle 2 tiles)
+  - Output: `{ lx: 3, ly: 1, dir: 1 }` (Right side)
+
+---
+
+## 3. CORE SIMULATION & CONVEYOR ENGINE (ZERO-BUG LOGIC)
+
+### Fixed-Timestep Simulation + Smooth Visual Interpolation
+- Decouple simulation ticks from rendering FPS (`requestAnimationFrame`):
+  - Base simulation speed at `1x`: **2 ticks/second** (`TICK_DURATION = 0.5s`, meaning items advance 2 tiles/sec — or `1.0` tile per tick with smooth interpolation `lerp(item.prevPos, item.currPos, accumulator / tickDuration)`).
+  - Speed multipliers: `Pause (0x)`, `1x`, `2x`, `5x`, `10x`.
+  - Clamp `dt <= 0.1s` per frame and cap max simulation ticks per frame (e.g., `MAX_TICKS_PER_FRAME = 15`) to prevent spiral-of-death freezes on tab return or `10x` speed.
+
+### 1-Item-Per-Tile Rule & Bumper-to-Bumper Resolution
+- Every conveyor tile holds **at most 1 item** (`tile.item = null | { id, itemType, fromX, fromY }`), regardless of item size.
+- An item only moves to the next tile when the destination tile is empty (or accepts it into a Machine/Selling Zone).
+- **Anti-Gap / Lockstep Movement Algorithm:** To ensure a full line of items moves smoothly in lockstep without creating 1-tile gaps or double-moving an item in a single tick:
+  1. Reset `movedThisTick = false` on all conveyor items.
+  2. **Phase A (Selling Zone & Machine Consumption):** First, process conveyors pointing into the Selling Zone (sell immediately, free tile) and conveyors pointing into Machine Input ports (attempt ingestion or trigger Jam; if ingested, free tile).
+  3. **Phase B (Machine Crafting & Output Spawning):** Advance active machine craft timers. When a machine or Extractor finishes a cycle and holds an output item ready, push it onto its Output target tile ONLY if that tile is either the Selling Zone (instant sell) or a compatible empty Conveyor (not blocked).
+  4. **Phase C (Conveyor-to-Conveyor Propagation):** Run iterative downstream-first passes (or topological reverse-order traversal starting from empty destination tiles) until no more items can move in the current tick, honoring `movedThisTick` so no item ever moves more than 1 tile per tick.
+
+### The 3 Conveyor Types (`1x1`)
+1. **Straight Conveyor (`$10`):**
+   - 1-way straight belt with thick side guardrails on Left and Right.
+   - Accepts items ONLY from its rear tile (`opposite(dir)`), pushes strictly forward (`dir`).
+2. **Corner Conveyor (`$10`):**
+   - 90° curved belt with curved outer & inner guardrails.
+   - Has an output direction `dir` and a turn handedness (`turn: 'CW' | 'CCW'`). Press `R` to rotate 90° clockwise; press `F` (Flip) to mirror CW/CCW curve so players can build both left and right turns effortlessly without needing a 4th item in the Conveyor tab. (Also display the curved arrow clearly on the Ghost Preview!)
+   - Accepts items ONLY from its curved entry side, pushes forward along `dir`.
+3. **Open Conveyor (`$15`):**
+   - Straight belt with **NO side guardrails** (visually open on left, right, and rear edges with chevron indicators showing merge capability).
+   - Accepts incoming items from up to 3 feeding conveyors pointing into it: Rear (`(dir+2)%4`), Left (`(dir+3)%4`), and Right (`(dir+1)%4`).
+   - **Strict Clockwise Round-Robin Arbitration:**
+     - Maintain a per-tile state `lastServedSide` (0..2 corresponding to incoming sides ordered clockwise around the Open Conveyor).
+     - When the Open Conveyor tile is empty during a tick, collect all adjacent neighbor conveyors currently holding an unmoved item whose output points into this Open Conveyor.
+     - If only **1** neighbor has an item ready → accept it immediately and update `lastServedSide` to that branch.
+     - If **2 or 3** neighbors have items ready simultaneously (contention) → scan strictly **clockwise** starting from the side immediately after `lastServedSide`, accept the first ready item, and update `lastServedSide` to that branch. This guarantees zero starvation and deterministic 1-by-1 alternation.
+
+### Machine Input Rules & Wrong-Input Jam System
+1. **Strict Ban on Direct Open Conveyor Input:**
+   - The conveyor tile immediately adjacent to and feeding a Machine Input port (Green arrow) **MUST** be a `Straight Conveyor` or `Corner Conveyor`. **`Open Conveyor` is strictly prohibited** directly in front of any Machine Input port.
+   - Enforce this rule in **two places**:
+     - **Placement Validation:** When placing an `Open Conveyor` whose output faces into a Machine Input port, OR placing a Machine whose Input port faces an existing `Open Conveyor` pointing into it, highlight the offending tile(s) **bright red**, block placement, and display a localized warning toast (e.g., *"Open Conveyor cannot connect directly to a machine input!"*).
+     - **Runtime Safeguard:** Machines refuse to pull items from an `Open Conveyor` even if state were ever mutated.
+2. **Machine Input Buffers & Recipe Matching:**
+   - Each machine maintains an internal input inventory map `{ [itemType]: count }` for each ingredient in its recipe (buffer cap per ingredient = `Math.max(2, requiredQty * 2)`).
+   - Any Input port on a multi-input machine accepts any valid ingredient required by that machine's recipe (making layouts clean and intuitive) up to that ingredient's buffer cap.
+3. **Wrong Input / Full Buffer Jam (`Blinking Red`):**
+   - When an item arrives on the conveyor tile directly in front of a Machine Input port:
+     - If `itemType` is **NOT** in the machine's recipe, **OR** the machine's internal buffer for `itemType` is already **full**:
+       - The item stops on that conveyor tile.
+       - Mark that conveyor tile as `isJammed = true`.
+       - Visually flash that conveyor tile **Blinking Red** (`rgba(255, 23, 68, pulseAlpha)`) with a small warning `!` badge.
+       - Play the synthesized jam alarm SFX **once** on transition from `false -> true` (never loop/spam every frame).
+     - If the jam was caused solely by a full buffer and the machine subsequently consumes ingredients freeing space, automatically clear `isJammed` and resume ingestion. If caused by a **wrong item**, it remains permanently jammed until cleared.
+   - **How to Unjam:** Player activates Demolish Mode (`X`), clicks the blinking red conveyor tile (destroying both the conveyor and the stuck item with 90% conveyor refund), and places a new conveyor.
+4. **Stage 1 Extractors:**
+   - Require **0 Inputs**, **1 Output**.
+   - Can be placed freely on any valid empty `1x2` area of the 101x101 grid (no fixed ore nodes).
+   - Automatically spawn their raw resource periodically whenever their Output target tile can receive it.
+
+---
+
+## 4. COMPLETE DATA SPECIFICATION (ALL 6 STAGES & CONVEYORS)
+
+Include **every single entity below** with exact English names, dimensions, ports, recipes, sell prices, and purchase costs. Assign balanced craft durations (`cycleTicks`: Stage 1 = 3–4 ticks, Stage 2 = 4–5 ticks, Stage 3 = 5–7 ticks, Stage 4 = 7–9 ticks, Stage 5 = 10–12 ticks, Stage 6 = 14 ticks):
+
+### Tab: `Conveyor`
+| Name | Size | Cost | Behavior |
+|---|---|---|---|
+| Straight Conveyor | 1x1 | $10 | 1-way straight belt with guardrails |
+| Corner Conveyor | 1x1 | $10 | 90° curved belt with guardrails (`R` rotate, `F` flip) |
+| Open Conveyor | 1x1 | $15 | No guardrails; clockwise round-robin merge (banned at machine inputs) |
+
+### Tab: `Stage 1` (Raw Extractors — 0 In / 1 Out)
+| Machine Name | Size | Ports | Output Item | Item Sell Price | Machine Cost |
+|---|---|---|---|---|---|
+| Iron Miner | 1x2 | 0 In / 1 Out | Iron Ore | $5 | $100 |
+| Aluminum Miner | 1x2 | 0 In / 1 Out | Aluminum Ore | $6 | $120 |
+| Copper Miner | 1x2 | 0 In / 1 Out | Copper Ore | $6 | $120 |
+| Quartz Quarry | 1x2 | 0 In / 1 Out | Quartz | $8 | $150 |
+| Oil Pump | 1x2 | 0 In / 1 Out | Crude Oil | $10 | $180 |
+| Rubber Tapper | 1x2 | 0 In / 1 Out | Natural Rubber | $10 | $180 |
+
+### Tab: `Stage 2` (Smelters & Refineries)
+| Machine Name | Size | Ports | Input Recipe | Output Item | Item Sell Price | Machine Cost |
+|---|---|---|---|---|---|---|
+| Steel Foundry | 2x2 | 2 In / 1 Out | Iron Ore (2x) + Quartz (1x) | Steel Ingot | $25 | $350 |
+| Alloy Smelter | 2x2 | 2 In / 1 Out | Aluminum Ore (2x) + Copper Ore (1x) | Light Alloy | $30 | $400 |
+| Copper Refinery | 2x1 | 1 In / 1 Out | Copper Ore (2x) | Pure Copper | $18 | $250 |
+| Glass Furnace | 2x1 | 1 In / 1 Out | Quartz (2x) | Tempered Glass | $22 | $300 |
+| Polymer Plant | 2x2 | 3 In / 1 Out | Crude Oil (2x) + Natural Rubber (1x) + Quartz (1x) | Synthetic Polymer | $45 | $550 |
+| Vulcanizer | 2x2 | 2 In / 1 Out | Natural Rubber (2x) + Crude Oil (1x) | Vulcanized Rubber | $35 | $450 |
+
+### Tab: `Stage 3` (Micro-Component Makers)
+| Machine Name | Size | Ports | Input Recipe | Output Item | Item Sell Price | Machine Cost |
+|---|---|---|---|---|---|---|
+| Bolt Stamper | 2x1 | 1 In / 1 Out | Steel Ingot (1x) | Steel Bolts | $40 | $600 |
+| Wire Drawer | 2x1 | 1 In / 1 Out | Pure Copper (1x) | Copper Wire | $30 | $500 |
+| Gear Cutter | 2x2 | 2 In / 1 Out | Steel Ingot (1x) + Light Alloy (1x) | Precision Gears | $85 | $900 |
+| Piston Forge | 2x2 | 2 In / 1 Out | Light Alloy (2x) + Steel Ingot (1x) | Engine Piston | $110 | $1,100 |
+| Windshield Molder | 2x2 | 2 In / 1 Out | Tempered Glass (2x) + Vulcanized Rubber (1x) | Car Windshield | $100 | $1,000 |
+| Tire Press | 2x2 | 2 In / 1 Out | Vulcanized Rubber (2x) + Steel Ingot (1x) | Rubber Tire | $115 | $1,200 |
+| Microchip Fab | 3x2 | 3 In / 1 Out | Pure Copper (2x) + Tempered Glass (1x) + Synthetic Polymer (1x) | ECU Microchip | $160 | $1,500 |
+
+### Tab: `Stage 4` (Sub-Assembly Lines)
+| Machine Name | Size | Ports | Input Recipe | Output Item | Item Sell Price | Machine Cost |
+|---|---|---|---|---|---|---|
+| Chassis Welder | 3x2 | 2 In / 1 Out | Steel Bolts (3x) + Precision Gears (1x) | Frame & Axles | $320 | $2,500 |
+| Engine Builder | 3x2 | 3 In / 1 Out | Engine Piston (2x) + Precision Gears (2x) + Copper Wire (2x) | Engine Block | $600 | $3,500 |
+| Wheel Assembler | 3x2 | 2 In / 1 Out | Rubber Tire (2x) + Steel Bolts (2x) | Wheel Set | $450 | $2,800 |
+| Cabin Crafter | 3x2 | 2 In / 1 Out | Car Windshield (1x) + Steel Bolts (2x) | Body Shell | $380 | $2,600 |
+| Electronics Lab | 3x2 | 2 In / 1 Out | ECU Microchip (1x) + Copper Wire (3x) | Control System | $420 | $3,000 |
+
+### Tab: `Stage 5` (Core Module Integrators)
+| Machine Name | Size | Ports | Input Recipe | Output Item | Item Sell Price | Machine Cost |
+|---|---|---|---|---|---|---|
+| Powertrain Integrator | 3x3 | 3 In / 1 Out | Frame & Axles (1x) + Engine Block (1x) + Wheel Set (2x) | Drivetrain Base | $2,500 | $6,000 |
+| Chassis-Body Integrator | 3x3 | 2 In / 1 Out | Body Shell (1x) + Control System (1x) | Upper Cabin | $1,500 | $5,000 |
+
+### Tab: `Stage 6` (Final Car Factory)
+| Machine Name | Size | Ports | Input Recipe | Output Item | Item Sell Price | Machine Cost |
+|---|---|---|---|---|---|---|
+| Car Assembly Plant | 4x4 | 2 In / 1 Out | Drivetrain Base (1x) + Upper Cabin (1x) | Complete Car | $8,000 | $15,000 |
+
+---
+
+## 5. CONTROLS, INTERACTIONS & UI LAYOUT
+
+### Controls & Hotkeys
+- **`W`, `A`, `S`, `D`:** Smooth camera panning across the `101x101` grid (clamp camera within map bounds with slight margin; scale pan speed inversely with zoom).
+- **Mouse Wheel:** Smooth zoom in/out anchored to the mouse cursor world position (e.g., tile size clamped between `14px` and `96px`).
+- **Mouse Move:** Hover tile highlight & Ghost Preview / Demolish highlight tracking.
+- **`R`:** Rotate active Ghost Preview 90° clockwise around its geometric center (play rotate SFX).
+- **`F`:** Flip `Corner Conveyor` curve direction (CW ↔ CCW).
+- **Left Click:**
+  - Click a card in the Build Menu → pick up tool & display Ghost Preview on canvas.
+  - **Conveyor Placement Rule:** Supports **Click & Drag** to lay continuous lines of conveyors cleanly along mouse movement (interpolate skipped tiles if mouse moves fast!). After releasing mouse, **keep the conveyor tool selected** for continuous building.
+  - **Machine & Extractor Placement Rule:** Single-shot placement. Placing 1 machine deducts its cost and **immediately clears the active selection** (player must click the menu card again to place a second machine).
+  - Clicking when unaffordable shows a subtle red flash on the money HUD + error SFX.
+- **Right Click:** Immediately cancel held tool (remove Ghost Preview) OR exit Demolish Mode. Strictly suppress browser `contextmenu` globally.
+- **`X`:** Toggle Demolish Mode ON/OFF.
+- **`C`:** Toggle (slide up/down) the bottom Build Menu drawer.
+
+### HUD & UI Layout (Cartoonish Thick-Outline Styling Matching Game Art)
+1. **Top-Left Panel:**
+   - Displays current Money (`$X,XXX`) and rolling average income (`$X.X/sec` calculated over a 5-second sliding window of real/sim sales).
+2. **Top-Center Panel (Time Controls):**
+   - 5 horizontal buttons: `Pause (||)`, `1x`, `2x`, `5x`, `10x (Ad)`.
+   - `10x (Ad)` starts locked with a play/video ad badge. Clicking it triggers a CrazyGames Rewarded Ad. Once unlocked (e.g., 5-minute countdown timer displayed on the button, or session unlock), player can toggle `10x` freely.
+3. **Top-Right Button (Settings):**
+   - Gear icon button. Clicking opens a centered **Settings Modal**, pauses simulation, and fires `CrazyGames.SDK.game.gameplayStop()`.
+4. **Right-Edge Action Stack (2 Vertical Buttons, Top-to-Bottom):**
+   - **Red `X` Button (Hotkey `X`):** Toggles Demolish Mode. When active, hovering any belt or multi-tile machine highlights its **entire footprint** in translucent red (`rgba(255, 40, 40, 0.45)`). Left-clicking deletes the structure + any items on/inside it, refunds **90%** of its original purchase cost (`Math.floor(cost * 0.9)`), spawns a floating `+$Refund` popup, and plays demolish SFX.
+   - **Blue Hammer Button (Hotkey `C`):** Smoothly slides the bottom Build Menu drawer open/closed to maximize viewport space.
+5. **Bottom Edge (Build Menu Drawer):**
+   - 7 horizontal tabs left-to-right: `Stage 1 | Stage 2 | Stage 3 | Stage 4 | Stage 5 | Stage 6 | Conveyor`.
+   - Each card inside a tab displays ONLY the crisp procedural miniature preview graphic (rendered onto a mini-canvas or inline SVG) and its `$Price`.
+   - **Hover Tooltip:** Floating tooltip positioned cleanly above the hovered card showing: Localized Machine Name, Dimensions (`WxH`), Cost, Input Ingredients + required quantities (or `No Inputs` for Stage 1), and Output Item + sell price.
+   - **Ghost Preview on Canvas:** Semi-transparent preview of the machine + bright **Green arrows pointing IN** (Inputs) + bright **Red arrows pointing OUT** (Outputs). Any tile overlapping another structure, the `3x3` Selling Zone, out-of-bounds, or violating the Open Conveyor Input Ban turns **solid bright red** and blocks placement.
+
+---
+
+## 6. SETTINGS, AUDIO ENGINE & 6-LANGUAGE LOCALIZATION
+
+### Settings Modal (Centered Popup)
+- Pauses game while open; resumes previous speed on close.
+- Controls included:
+  - **BGM Toggle (`ON / OFF`)**
+  - **SFX Toggle (`ON / OFF`)**
+  - **Language Selector** (instant real-time switch across 6 languages)
+  - **Reset Factory Button** (with confirmation dialog; resets grid & cash to initial state and serves as a safe, natural trigger for an optional CrazyGames Midgame Ad).
+
+### Audio System (`js/audio.js`)
+- **Background Music (BGM):** HTML5 `<audio>` player pointing to `./assets/bgm.mp3` with `loop = true`. Handle missing file / autoplay restrictions gracefully (start on first user interaction, never throw uncaught Promise errors if `./assets/bgm.mp3` is absent locally).
+- **Procedural SFX (100% Web Audio API — Zero External Files):** Synthesize clean, pleasant, low-latency sounds using `AudioContext`, oscillators, filters, and gain envelopes:
+  - `playClick()`: crisp short sine/triangle UI tap.
+  - `playPlace()`: satisfying punchy low-mid mechanical thud + snap.
+  - `playRotate()`: quick high-pitched mechanical ratchet tick.
+  - `playDemolish()`: descending crunch/pop noise burst.
+  - `playSell()`: bright harmonic coin "ting!" (rate-limited/throttled to max ~8 chimes/sec with slight pitch variance so high-volume factories sound musical instead of clipping!).
+  - `playError()`: brief muted double-buzz for invalid placement or insufficient funds.
+  - `playJam()`: distinct short warning beep triggered once when a conveyor jams.
+- **Auto-Mute on Focus Loss:** Listen to `document.visibilitychange`, `window.blur`, `window.focus`, and CrazyGames SDK `muteAudio` setting changes. Immediately mute BGM & SFX when hidden/blurred/muted by SDK, and restore user preference (`ON/OFF`) when focus returns.
+
+### Real-Time Localization (`js/translations.js`)
+- **Zero Hardcoded Strings:** Every UI label, tab title, button text, tooltip label, toast alert, settings label, machine name, and item name MUST be resolved through a centralized `TRANSLATIONS` dictionary + `t(key)` helper.
+- **6 Supported Languages:**
+  1. `en` — English *(Default)*
+  2. `fr` — Français
+  3. `es` — Español
+  4. `pt` — Português
+  5. `zh` — 中文 (Simplified Chinese)
+  6. `vi` — Tiếng Việt
+- Changing the language in Settings immediately re-renders all DOM text, tooltips, and canvas overlays in real time without resetting game state.
+
+---
+
+## 7. CRAZYGAMES SDK V3 & WEB COMPLIANCE
+
+### CrazyGames SDK v3 Integration (`js/sdk.js`)
+- Include `<script src="https://sdk.crazygames.com/crazygames-sdk-v3.js"></script>` in `index.html`.
+- **Safe Initialization & Local Fallback:**
+  - Call `await window.CrazyGames.SDK.init()` inside a `try / catch` block on boot.
+  - If running locally (`localhost` / `file://`) or if `window.CrazyGames` is unavailable/throws, seamlessly enter **Mock/Local Fallback Mode** (no white screen, no unhandled rejections; Rewarded Ad opens a clean 2-second simulated ad overlay locally so the `10x` unlock flow can be tested offline).
+- **Rewarded Ad (`10x` Speed Unlock):**
+  - On clicking locked `10x (Ad)`, call `window.CrazyGames.SDK.ad.requestAd("rewarded", { adStarted, adFinished, adError })`:
+    - `adStarted`: Pause game, mute all audio (BGM + SFX), call `gameplayStop()`.
+    - `adFinished`: Unlock `10x` speed (e.g., 5-minute active timer or full session unlock), switch speed to `10x`, restore audio, resume game, call `gameplayStart()`.
+    - `adError`: Show brief localized toast `"Ad not available"`, restore audio & prior game state without freezing.
+- **Midgame Ad (Safe Natural Triggers Only):**
+  - Trigger `requestAd("midgame", callbacks)` ONLY when the player confirms **Reset Factory** (never interrupt mid-drag or during active building).
+- **Gameplay Lifecycle Events:**
+  - Call `window.CrazyGames.SDK.game.gameplayStart()` when gameplay starts/resumes.
+  - Call `window.CrazyGames.SDK.game.gameplayStop()` when opening Settings, pausing, or showing an ad.
+
+### Performance & Web Compliance (60 FPS on `101x101`)
+- **100% Full Viewport:** `html, body { width: 100vw; height: 100vh; margin: 0; padding: 0; overflow: hidden; user-select: none; }`. Resize canvas dynamically on `window.resize` using `window.devicePixelRatio` for razor-sharp outlines on Retina/16:9 embeds.
+- **Prevent Browser Defaults:** Block `contextmenu` globally; call `e.preventDefault()` on `Space`, `ArrowUp/Down/Left/Right`, and middle-mouse scroll so embedded iframes never scroll.
+- **Strict Viewport Culling:**
+  - Every render frame, compute the visible tile window:
+    ```js
+    const minCol = Math.max(0, Math.floor(camLeft / tileSize) - 1);
+    const maxCol = Math.min(100, Math.ceil(camRight / tileSize) + 1);
+    const minRow = Math.max(0, Math.floor(camTop / tileSize) - 1);
+    const maxRow = Math.min(100, Math.ceil(camBottom / tileSize) + 1);
+    ```
+  - Loop **ONLY** over `[minRow..maxRow] x [minCol..maxCol]`.
+  - Stamp multi-tile machines with `machine.lastRenderedFrame = frameCounter` so a `4x4` machine is drawn **exactly once** per frame even when multiple tiles are visible.
+  - Render conveyors first, then items (with smooth interpolated world positions), then machines/overlays/arrows/particles, so items visibly glide into machine input ports and out of output ports.
+
+---
+
+## 8. FINAL SELF-VERIFICATION CHECKLIST (MANDATORY BEFORE OUTPUT)
+Before finalizing code, verify ALL of the following:
+1. All **27 machines** across Stages 1–6 and all **3 conveyor types** match the exact names, dimensions, port counts, recipes, sell values, and costs in Section 4.
+2. Pressing `R` rotates every non-square building (`1x2`, `2x1`, `3x2`) around its geometric center without shifting away from the mouse cursor, and rotates all Green Input & Red Output arrows accurately.
+3. Placing an `Open Conveyor` directly in front of any Machine Input port (or placing a Machine Input onto an existing `Open Conveyor`) is visually flagged Red and blocked.
+4. `Open Conveyor` resolves simultaneous multi-branch merges strictly 1-by-1 in clockwise round-robin order.
+5. Wrong items or full-buffer overflows stop at the input-adjacent conveyor tile and blink red until unjammed with `X` (Demolish Mode refunds 90%).
+6. Conveyors support Click & Drag and stay selected; Machines place once and auto-deselect.
+7. All 6 languages (`en`, `fr`, `es`, `pt`, `zh`, `vi`) switch instantaneously via `TRANSLATIONS`.
+8. CrazyGames SDK v3 initializes safely with offline fallback, auto-mutes on tab switch, and runs smoothly at 60 FPS with Viewport Culling on the `101x101` grid.

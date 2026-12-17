@@ -1,0 +1,6 @@
+{
+  "name": "AutoForge",
+  "description": "2D Top-Down Car Factory Automation & Manufacturing Tycoon web game with 27 machines across 6 stages, conveyor logistics, procedural vector art, 6 languages, and CrazyGames SDK v3 integration.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
